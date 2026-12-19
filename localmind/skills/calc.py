@@ -68,6 +68,11 @@ class _TooLong(ValueError):
 #: Largest integer (in bits) any step may produce: about 3,000 decimal digits.
 _MAX_INT_BITS = 10_000
 
+# Integer round(x, -n) builds 10**n internally. Keep that power within
+# the integer budget. Use the same symmetric policy for positive digits
+# and floats, even though CPython shortcuts those extreme cases.
+_MAX_ROUND_DIGITS = int(_MAX_INT_BITS * math.log10(2))
+
 #: Longest expression (in characters) handed to the parser.
 _MAX_EXPRESSION_CHARS = 10_000
 
@@ -119,7 +124,11 @@ def _evaluate(node: ast.AST) -> float:
             raise _UnsafeExpression(f"function '{node.func.id}' is not allowed")
         if node.keywords:
             raise _UnsafeExpression("keyword arguments are not allowed")
-        return _check_size(fn(*[_evaluate(arg) for arg in node.args]))
+        args = [_evaluate(arg) for arg in node.args]
+        if fn is round and len(args) == 2 and isinstance(args[1], int):
+            if abs(args[1]) > _MAX_ROUND_DIGITS:
+                raise _TooLarge("round precision exceeds the digit limit")
+        return _check_size(fn(*args))
     raise _UnsafeExpression("unsupported expression")
 
 
@@ -138,6 +147,11 @@ def safe_eval(expression: str) -> float:
     try:
         tree = ast.parse(expression, mode="eval")
         return _evaluate(tree)
+    except SyntaxError as exc:
+        # CPython exposes no dedicated exception for its nesting limit.
+        if exc.msg != "too many nested parentheses":
+            raise
+        raise _TooLong("it has too much nesting") from None
     except (RecursionError, MemoryError):
         raise _TooLong("it has too many terms or too much nesting") from None
 
