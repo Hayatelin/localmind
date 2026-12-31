@@ -76,6 +76,16 @@ _MAX_ROUND_DIGITS = int(_MAX_INT_BITS * math.log10(2))
 #: Longest expression (in characters) handed to the parser.
 _MAX_EXPRESSION_CHARS = 10_000
 
+#: Longest piece of user input (in characters) quoted back in a reply.
+_MAX_ECHO_CHARS = 200
+
+
+def _shorten(text: str) -> str:
+    """Return ``text``, cut and marked if longer than ``_MAX_ECHO_CHARS``."""
+    if len(text) <= _MAX_ECHO_CHARS:
+        return text
+    return f"{text[:_MAX_ECHO_CHARS]}... [truncated, {len(text)} characters]"
+
 
 def _check_size(value):
     """Reject integer results above ``_MAX_INT_BITS``; pass others through."""
@@ -121,7 +131,8 @@ def _evaluate(node: ast.AST) -> float:
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         fn = _FUNCTIONS.get(node.func.id)
         if fn is None:
-            raise _UnsafeExpression(f"function '{node.func.id}' is not allowed")
+            name = _shorten(node.func.id)
+            raise _UnsafeExpression(f"function '{name}' is not allowed")
         if node.keywords:
             raise _UnsafeExpression("keyword arguments are not allowed")
         args = [_evaluate(arg) for arg in node.args]
@@ -146,7 +157,9 @@ def safe_eval(expression: str) -> float:
         raise _TooLong(f"it is longer than {_MAX_EXPRESSION_CHARS} characters")
     try:
         tree = ast.parse(expression, mode="eval")
-        return _evaluate(tree)
+        # Literals skip the per-step checks, so check the final value too
+        # (a huge hex literal cannot even be converted to a decimal string).
+        return _check_size(_evaluate(tree))
     except SyntaxError as exc:
         # CPython exposes no dedicated exception for its nesting limit.
         if exc.msg != "too many nested parentheses":
@@ -183,13 +196,13 @@ def run(query: str, context: SkillContext) -> str:
     except _TooLong as exc:
         return f"That expression is too long to calculate: {exc}."
     except OverflowError:
-        return f"Could not evaluate '{expression}': the result is too large."
+        return f"Could not evaluate '{_shorten(expression)}': the result is too large."
     except (SyntaxError, ZeroDivisionError, ValueError, TypeError) as exc:
-        return f"Could not evaluate '{expression}': {exc}."
+        return f"Could not evaluate '{_shorten(expression)}': {_shorten(str(exc))}."
     # Present whole-number floats without a trailing ".0".
     if isinstance(result, float) and result.is_integer():
         result = int(result)
-    return f"{expression} = {result}"
+    return f"{_shorten(expression)} = {result}"
 
 
 SKILL = Skill(
